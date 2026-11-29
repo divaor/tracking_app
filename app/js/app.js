@@ -36,7 +36,9 @@ import { BoardView, HomeView, ListView } from './ui/views.js';
 import { ItemModal } from './ui/itemModal.js';
 import { ItemWindow, WindowDock } from './ui/itemWindows.js';
 import { clampRect, fullRect, nextRect, tileRects } from './windowLayout.js';
-import { appItemLink, idFromFragment, itemIdIn, WEB_APP_URL } from './itemLinks.js';
+import { idFromFragment, itemIdIn, WEB_APP_URL } from './itemLinks.js';
+import { linksNeedApproval } from './handoff.js';
+import { browserTarget, goToApp } from './ui/handoff.js';
 import { HelpDialog } from './ui/help.js';
 import { makePlan, usePlanAuto } from './ui/plans.js';
 import { DaysView } from './ui/days.js';
@@ -226,8 +228,6 @@ function windowArea() {
 }
 // On a phone (and in a narrow window) items open as before, one at a time.
 const narrowScreen = () => matchMedia('(max-width: 860px)').matches;
-// A browser on a computer, where the desktop app can take item links (tracker-app://).
-const desktopBrowser = () => !window.desktop && !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 /** The item a link in the page points to, when it points into this app: '#/item/<id>' here, the web app's address, or tracker-app://. */
 function linkedItemOf(href) {
   const id = itemIdIn(href);
@@ -392,9 +392,9 @@ export function App() {
     syncNow().then(() => {
       if (cancelled || store.get(linkedItem)) return;
       setLinkedItem(null);
-      // A browser that does not sync (most likely not where the data is): the desktop app may have it.
-      if (desktopBrowser() && isLocal()) offerDesktopApp(linkedItem);
-      else toast(isLocal() ? 'That item is not on this device.' : 'That item is not on this device. Check that GitHub sync is set up.', { kind: 'error' });
+      // A browser that does not sync (most likely not where the data is): the Rumbo app may have it.
+      if (isLocal() && offerApp(`#/item/${encodeURIComponent(linkedItem)}`, 'item')) return;
+      toast(isLocal() ? 'That item is not on this device.' : 'That item is not on this device. Check that GitHub sync is set up.', { kind: 'error' });
     });
     return () => {
       cancelled = true;
@@ -431,26 +431,22 @@ export function App() {
   }, []);
 
   /**
-   * A link to an item this browser does not have (Claude's links open in the browser): the desktop
-   * app on this computer can open it (tracker-app://). Once that was chosen, it goes there at once.
+   * A link this browser does not have (Claude's links open in the browser): the Rumbo app on this
+   * computer or phone may (handoff.js). With Open links in the app on, it goes there at once.
+   * False where there is no app to offer (the apps themselves, an iPhone).
    */
-  const offerDesktopApp = (id) => {
-    const inApp = () => (location.href = appItemLink(id));
+  const offerApp = (hash, what) => {
+    const target = browserTarget(hash);
+    if (!target) return false;
+    const go = () => goToApp(target.url);
+    const device = target.platform === 'android' ? 'phone' : 'computer';
     if (getSettings().openItemsInApp) {
-      inApp();
-      toast('Opened in the Rumbo app: that item is not in this browser.', { duration: 15000, action: { label: 'Open again', run: inApp } });
-      return;
+      go();
+      toast(`Opened in the Rumbo app: that ${what} is not in this browser.`, { duration: 15000, action: { label: 'Open again', run: go } });
+    } else {
+      toast(`That ${what} is not in this browser. Open it in the Rumbo app on this ${device}?`, { duration: 30000, action: { label: 'Open in the app', run: go } });
     }
-    toast('That item is not in this browser. Open it in the Rumbo app on this computer?', {
-      duration: 30000,
-      action: {
-        label: 'Open in the app',
-        run: () => {
-          saveSettings({ openItemsInApp: true });
-          inApp();
-        },
-      },
-    });
+    return true;
   };
 
   const dismissToast = (id) => setToasts((list) => list.filter((t) => t.id !== id));
@@ -671,6 +667,12 @@ export function App() {
     /** Opens a release board's link (#/release-board/…), closing the open item first. */
     openBoard(href) {
       closeModal(() => (location.hash = href));
+    },
+    /** Opens a route the app was handed (a link: '#/item/<id>', '#/release-board/…', '#/days/…'). */
+    openRoute(hash) {
+      const item = itemIdIn(hash);
+      if (item) actions.openById(item);
+      else closeModal(() => (location.hash = hash));
     },
     showProject(key) {
       setScope([`project:${key}`]);
@@ -915,8 +917,25 @@ export function App() {
       document.removeEventListener('auxclick', onLink, true);
     };
   }, []);
-  // The desktop app opened from a tracker-app:// link (or one the main process kept for us).
+  // The desktop app opened from a tracker-app:// link (or one the main process kept for us), the
+  // Android app from one or from Claude's https links: an item, or any other route (a board, a day).
   useEffect(() => window.desktop?.onOpenItem?.((id) => actionsRef.current.openById(id)), []);
+  useEffect(() => window.desktop?.onOpenRoute?.((hash) => actionsRef.current.openRoute(hash)), []);
+  // The Android app, once: Claude's links open in the browser until Android lets the app take them
+  // (Android 12 and later: Open by default → Add link; Settings → Use it everywhere keeps the line).
+  useEffect(() => {
+    const links = window.desktop?.android?.links;
+    if (!links || getSettings().linkPromptShown) return undefined;
+    const timer = setTimeout(async () => {
+      if (!linksNeedApproval(await links.state().catch(() => null))) return;
+      saveSettings({ linkPromptShown: true });
+      toastRef.current('Claude’s Rumbo links open in the browser. Open them here instead? In the settings: Add link → divaor.github.io.', {
+        duration: 30000,
+        action: { label: 'Open settings', run: () => links.settings().catch(() => {}) },
+      });
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, []);
   // The Android app: things shared with it (text and links: a new item to review; files: where they go).
   useEffect(() => {
     const bridge = window.desktop?.shared;

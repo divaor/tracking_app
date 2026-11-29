@@ -46,6 +46,18 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tracker-app" />
             </intent-filter>
+
+            <!-- The web app's links (Claude's: https://divaor.github.io/tracking_app/#/item/<id>) open
+                 here instead of in the browser. Android 12 and later follow it once the person
+                 approves the site (App info → Open by default → Add link: the page asks once,
+                 linkState), or by themselves if divaor.github.io ever publishes
+                 .well-known/assetlinks.json for the app (autoVerify). -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="divaor.github.io" android:pathPrefix="/tracking_app" />
+            </intent-filter>
         </activity>
 
         <!-- Selected text in any app → "Add to Tracker" in its menu: a new item. -->

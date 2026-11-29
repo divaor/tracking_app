@@ -43,8 +43,13 @@ export const DEFAULT_SETTINGS = {
   // on you with a time (Sun 16:00 UTC), shortly before.
   boardQuietHours: 48,
   boardReminders: true,
-  // In a browser on a computer: links to items not on this device go to the desktop app (tracker-app://).
+  // In a browser (a computer's or an Android phone's): links into the app (Claude's, an item, a board…)
+  // go to the Rumbo app at once (handoff.js: "Open links in the app"). Off, they go there only when
+  // this browser holds none of your data. `linksHere`: Open here instead was chosen, they stay here.
   openItemsInApp: false,
+  linksHere: false,
+  // The Android app said once that Claude's links open in the browser until Android is told otherwise.
+  linkPromptShown: false,
   // Claude connector address, used for push notifications.
   connectorUrl: '',
   // Tracker Editor's web address; blank = the default (editorLinks.js).

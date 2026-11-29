@@ -1,12 +1,15 @@
 package com.divaor.tracker;
 
 import android.Manifest;
+import android.annotation.TargetApi;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.verify.domain.DomainVerificationManager;
+import android.content.pm.verify.domain.DomainVerificationUserState;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -49,7 +52,8 @@ import org.json.JSONObject;
 
 /**
  * The Android side of the tracker (app/js/androidApp.js is the page's side): what is shared with
- * the app (Share, the text selection's menu) and links to it (tracker-app://), files shared with
+ * the app (Share, the text selection's menu) and links to it (tracker-app://, and the web app's
+ * https links once Android lets the app take them: linkState, linkSettings), files shared with
  * it read as bytes, attachments opened with other apps and saved where the person picks,
  * secrets kept with a key in the Android Keystore (Secrets), the Back button, the phone's voices
  * (Speech), requests to model and speech servers on your network (no CORS there, plain http
@@ -63,6 +67,10 @@ public class TrackerNativePlugin extends Plugin {
 
     private static final String TAKEN = "com.divaor.tracker.TAKEN";
     private static final String LINK_SCHEME = "tracker-app";
+    // Links into the web app (Claude's: https://divaor.github.io/tracking_app/#/item/<id>): the
+    // manifest's https intent filter, which Android 12 and later follow once approved (linkState).
+    private static final String WEB_HOST = "divaor.github.io";
+    private static final String WEB_PATH = "/tracking_app";
     // Larger files than this are not read (attachments go up to 25 MB).
     private static final int MAX_READ = 40 * 1024 * 1024;
     // Copies of attachments opened with other apps are kept this long.
@@ -104,8 +112,10 @@ public class TrackerNativePlugin extends Plugin {
         String action = intent.getAction();
         List<JSObject> items = new ArrayList<>();
         Uri data = intent.getData();
-        if (Intent.ACTION_VIEW.equals(action) && data != null && LINK_SCHEME.equals(data.getScheme())) {
-            // tracker-app://item/<id>, new, voice (the icon's shortcuts), open (a notification).
+        if (Intent.ACTION_VIEW.equals(action) && data != null && (LINK_SCHEME.equals(data.getScheme()) || isWebAppLink(data))) {
+            // tracker-app://item/<id>, open/<route> (a browser handing a link over), new, voice (the
+            // icon's shortcuts), open (a notification); the web app's links. The page turns them
+            // into its route (androidApp.js routeOfLink: an item, a release board…).
             JSObject item = new JSObject();
             item.put("kind", "link");
             item.put("url", data.toString());
@@ -127,6 +137,12 @@ public class TrackerNativePlugin extends Plugin {
             pending.addAll(items);
         }
         return true;
+    }
+
+    /** https://divaor.github.io/tracking_app[/…] (the intent filter's link; nothing else on that site). */
+    private static boolean isWebAppLink(Uri data) {
+        String path = data.getPath() == null ? "" : data.getPath();
+        return "https".equalsIgnoreCase(data.getScheme()) && WEB_HOST.equalsIgnoreCase(data.getHost()) && (path.equals(WEB_PATH) || path.startsWith(WEB_PATH + "/"));
     }
 
     @SuppressWarnings("deprecation")
@@ -324,6 +340,59 @@ public class TrackerNativePlugin extends Plugin {
         JSObject out = new JSObject();
         out.put("installed", installed);
         call.resolve(out);
+    }
+
+    // ---- Claude's links (the web app's, https://divaor.github.io/tracking_app/…) opening here ----
+    // Android 12 and later follow the https intent filter only for a site verified for the app (its
+    // assetlinks.json, which divaor.github.io does not publish) or approved by the person once:
+    // App info → Open by default → Add link. Before 12 the phone asks which app opens such a link.
+
+    /** { sdk, host, state: verified | selected | none | unknown | unsupported (before Android 12), allowed (links on at all) }. */
+    @PluginMethod
+    public void linkState(PluginCall call) {
+        JSObject out = new JSObject();
+        out.put("sdk", Build.VERSION.SDK_INT);
+        out.put("host", WEB_HOST);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            out.put("state", "unsupported");
+            out.put("allowed", true);
+            call.resolve(out);
+            return;
+        }
+        try {
+            readLinkState(out);
+            call.resolve(out);
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.S)
+    private void readLinkState(JSObject out) throws PackageManager.NameNotFoundException {
+        DomainVerificationManager manager = getContext().getSystemService(DomainVerificationManager.class);
+        DomainVerificationUserState user = manager == null ? null : manager.getDomainVerificationUserState(getContext().getPackageName());
+        Integer state = user == null ? null : user.getHostToStateMap().get(WEB_HOST);
+        String name = "unknown";
+        if (state != null) {
+            if (state == DomainVerificationUserState.DOMAIN_STATE_VERIFIED) name = "verified";
+            else if (state == DomainVerificationUserState.DOMAIN_STATE_SELECTED) name = "selected";
+            else name = "none";
+        }
+        out.put("state", name);
+        out.put("allowed", user != null && user.isLinkHandlingAllowed());
+    }
+
+    /** The app's "Open by default" page in Android's settings (Add link → divaor.github.io); app info before Android 12. */
+    @PluginMethod
+    public void linkSettings(PluginCall call) {
+        Uri app = Uri.parse("package:" + getContext().getPackageName());
+        try {
+            String page = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS : Settings.ACTION_APPLICATION_DETAILS_SETTINGS;
+            getActivity().startActivity(new Intent(page, app));
+        } catch (ActivityNotFoundException e) {
+            getActivity().startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app));
+        }
+        call.resolve();
     }
 
     /** Back with nothing left to close: the app goes to the background, as Home does. */

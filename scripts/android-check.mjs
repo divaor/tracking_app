@@ -2,7 +2,9 @@
 // WebView debugging on) on the emulator that is running, opens the app and checks, in its real
 // WebView over Chrome's DevTools protocol and with adb as a person would: the page and its bridge,
 // secrets kept by the phone, a model server on the computer next to the phone (no CORS, plain
-// http), the phone's voices, Share → Tracker (text, and a picture), a tracker-app:// link, Back,
+// http), the phone's voices, Share → Tracker (text, and a picture), a tracker-app:// link, Claude's
+// https links to the web app (sent to the app, then approved as the person would and sent to no app
+// in particular) and whether Android lets the app take them, Back,
 // an attachment opened with another app, saving a file, and the change notifications while the
 // app is closed (a fake GitHub API on this machine). Writes android-check/report.json,
 // screenshots and the WebView's console lines; exits 1 when a check fails.
@@ -285,6 +287,47 @@ try {
     await closeAll();
     adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', 'tracker-app://new', '-n', `${PKG}/.MainActivity`);
     check('the Quick add shortcut focuses quick add', await until(() => page.evaluate(() => Boolean(document.activeElement?.closest?.('.quick-add')))));
+  });
+
+  // Claude's links are the web app's (https://divaor.github.io/tracking_app/#/item/<id>): the app's
+  // https intent filter takes them. Sent to the app by its package, they need no approval.
+  const openTitle = () => page.evaluate(() => document.querySelector('.modal .item-title')?.textContent ?? '');
+  const viewLink = (url, ...target) => adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', `'${url}'`, ...target);
+  await part('Claude’s links to the web app', async () => {
+    await closeAll();
+    const id = await page.evaluate(async () => (await import('/js/store.js')).store.add({ title: 'Linked from Claude', notes: 'Hello.' }).id);
+    viewLink(`https://divaor.github.io/tracking_app/#/item/${id}`, '-p', PKG);
+    check('https://divaor.github.io/tracking_app/#/item/<id> opens the item in the app', await until(async () => (await openTitle()) === 'Linked from Claude'));
+    await closeAll();
+    viewLink('https://divaor.github.io/tracking_app/#/release-board/check-board/decision/D1', '-p', PKG);
+    check('…and any other route (a release board’s record)', await until(() => page.evaluate(() => location.hash === '#/release-board/check-board/decision/D1')));
+    // What a browser without the data hands over (handoff.js): tracker-app://open/<route>.
+    viewLink('tracker-app://open/days', '-n', `${PKG}/.MainActivity`);
+    check('tracker-app://open/<route> opens that route', await until(() => page.evaluate(() => location.hash === '#/days')));
+    await page.evaluate(() => (location.hash = '#/'));
+  });
+
+  await part('Android’s approval of Claude’s links', async () => {
+    const sdk = Number(adb('shell', 'getprop', 'ro.build.version.sdk').trim());
+    const state = await page.evaluate(() => window.desktop.android.links.state().then((s) => s, (err) => ({ error: err.message })));
+    const known = sdk >= 31 ? ['none', 'selected', 'verified'] : ['unsupported'];
+    const pm = sdk >= 31 ? adb('shell', 'pm', 'get-app-links', PKG).trim() : '';
+    check('the app reads whether Android lets it take the links, without errors', !state.error && known.includes(state.state) && typeof state.allowed === 'boolean' && state.host === 'divaor.github.io', { state, pm: pm.slice(0, 400) });
+    if (sdk < 31) return;
+    // divaor.github.io publishes no assetlinks.json, so nothing verifies it: the app says once how to approve it.
+    if (state.state === 'none') {
+      const told = await until(() => page.evaluate(async () => (await import('/js/settings.js')).getSettings().linkPromptShown), 10_000);
+      check('…not approved yet: the app said once how (Open by default → Add link)', told);
+    }
+    // The person's approval, as adb gives it: then Claude's link, sent to no app in particular, opens here.
+    adb('shell', 'pm', 'set-app-links-user-selection', '--user', '0', '--package', PKG, 'true', 'divaor.github.io');
+    const approved = await page.evaluate(() => window.desktop.android.links.state());
+    check('approved: the state says so', ['selected', 'verified'].includes(approved.state) && approved.allowed, approved);
+    const id = await page.evaluate(async () => (await import('/js/store.js')).store.add({ title: 'Opened from any app' }).id);
+    viewLink(`https://divaor.github.io/tracking_app/#/item/${id}`);
+    check('…and a plain https link (as from Claude’s app) opens the item in the app', await until(async () => (await openTitle()) === 'Opened from any app'), screenTexts().slice(0, 8));
+    screencap('claude-link.png');
+    await closeAll();
   });
 
   await part('Back on the Overview', async () => {
