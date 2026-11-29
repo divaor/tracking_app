@@ -8,8 +8,9 @@ import { html, useEffect, useErrorBoundary, useMemo, useRef, useState } from '..
 import { applyBoardChanges, boardQuietFor, boardTabs, boardTick, boardUpdated, changedSince, decideBoard, recordTitle } from '../boards.js';
 import { boardSeenAt, cachedBoard, cachedBoards, changeBoard, exportBoardFile, importBoardFile, markBoardSeen, onBoards, refreshBoards } from '../boardStore.js';
 import { saveToDevice } from '../saveFile.js';
-import { getSettings } from '../settings.js';
+import { getSettings, isLocal } from '../settings.js';
 import { Drawer } from './boardDrawer.js';
+import { OpenInAppButton } from './handoff.js';
 import { BoardEdit, BoardText, boardStamp, NewSince, untilText } from './boardParts.js';
 import { ListenButton, sourceOf } from './listen.js';
 import { CommandsView, DecisionsView, FeaturesView, LogView, Overview, ReleasesView, SearchView, TestsView, TimelineView } from './boardViews.js';
@@ -189,7 +190,9 @@ function ImportCard({ projects, project: fixed, actions, onDone }) {
 
 function BoardIndex({ slug, list, projects, actions, titles }) {
   return html`<div class="rb rb-index">
-    ${slug && html`<div class="rb-panel rb-pad"><p>${list.length ? 'That release board is not here.' : 'Reading the release boards…'}</p></div>`}
+    ${slug &&
+    html`<div class="rb-panel rb-pad"><p>${list.length ? 'That release board is not here.' : 'Reading the release boards…'}</p>
+      ${isLocal() && html`<${OpenInAppButton} hash=${location.hash.startsWith(boardHref(slug)) ? location.hash : boardHref(slug)} />`}</div>`}
     ${list.length > 0 && html`<div class="rb-section-title"><h2>Release boards</h2><span class="sub">one per project; Claude keeps them current</span></div>
       <div class="rb-cards">${list.map((b) => {
         const kept = cachedBoard(b.slug);

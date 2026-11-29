@@ -43,6 +43,7 @@ What the app adds over the web app:
 - **Attachments open with your phone's apps** (a PDF in your PDF reader, a spreadsheet in Sheets), and **Download** and **Export** ask where to save.
 - A model or speech server on your computer (Ollama, Kokoro) works at its address on your network, such as `http://192.168.1.20:11434/v1`, with no extra setup.
 - **Back** closes what is open, then goes to the Overview.
+- **Claude's links open in the app** (section 11, *Links Claude gives you*), once you allow it in Android's settings: the app asks the first time.
 - The GitHub token and your keys are kept encrypted with a key in the phone's secure hardware, and left out of Android's backups.
 
 ### iPhone (and any phone's browser)
@@ -393,11 +394,14 @@ In any Claude chat or Claude Code session with the Rumbo connector on, just say 
 
 ### Links Claude gives you
 
-Claude links to items as `https://divaor.github.io/tracking_app/#/item/<ID>`:
+Claude links to items as `https://divaor.github.io/tracking_app/#/item/<ID>` (and to release boards and days the same way). Such a link opens your browser first; Rumbo sends it on to the app when that's where your data is:
 
-- **On your phone**, or in a browser where your data syncs, the link opens the item.
-- **In the desktop app**, paste the link, the ID or part of it in the search box.
-- **In a browser on your computer that doesn't sync your data** (the link opens there, not in the desktop app), the page offers **Open in the app**: the desktop app opens the item. The browser may ask once to allow it (tick *Always allow*); after that, such links go to the app straight away. Turn that off in **Settings → Use it everywhere → Open item links in the desktop app**.
+- **On a computer** (Windows, Mac, Linux): a browser that doesn't have your Rumbo data (it doesn't sync with GitHub and has no items of its own) shows *Opening this item in Rumbo…* and hands the link to the desktop app, which opens the item (or the board, the day). Windows lets only your default browser take web links, so this is how they reach the app. The browser may ask once whether to open Rumbo: allow it and tick *Always allow*. Nothing happened? Click **Open in Rumbo**. No app on that computer? **Get the app**. **Open here instead** opens it in the browser, and that browser keeps links from then on.
+- **On your Android phone**: the app can take Claude's links itself. Android 12 and later ask you to allow it once, and the app says how the first time it starts: **Open settings → Add link → divaor.github.io**, ticked. From then on the links open straight in the app (**Settings → Use it everywhere** shows whether they do). Until then the browser hands them to the app as on a computer (Chrome, Edge, Samsung Internet and Firefox know how; some ask first). On Android 11 and earlier the phone asks which app opens the link: pick Rumbo, **Always**.
+- **In a browser where your data is** (GitHub sync set up, or items of its own), the link opens there, as before. When the item isn't there, the page offers **Open in the app**.
+- **Settings → Use it everywhere → Open links in the app** (in a browser) sends every link opened there to the app, whatever the browser holds. After **Open here instead**, the same place has **Let the app take them again**.
+- **In the apps**, a link pasted in the search box opens the item; so does its ID or part of it.
+- **iPhone**: there's no app, so links open in the browser (or the web app installed from it).
 
 Claude sees the files on an item and can look at the pictures (a screenshot of a problem, a photo of a whiteboard): ask *"look at the screenshot on the kitchen leak task"*. It cannot read PDFs or Word files through the tracker.
 
@@ -474,7 +478,7 @@ On a Mac, use **Cmd** for **Ctrl**.
 | The quick add shortcut does nothing | Another app may own the keys: Settings → Quick add says so. Pick other keys. |
 | The model doesn't answer | Settings → Model → **Test and list models**. A local server must be running; in a browser, Ollama must allow the site (`OLLAMA_ORIGINS`). With an AI provider: check the key and that the account has credit; a provider that refuses requests from web pages works from the desktop app. |
 | Claude doesn't see my comment | Claude reads your data repo: the device you commented on must be set up with GitHub sync and have synced (the badge says *Synced*). On a device that keeps its data on this computer, the connector can't reach it. |
-| A link from Claude opens the browser, not the app | Click **Open in the app** in the message the page shows (needs the desktop app 1.11 or later), or paste the link in the app's search box. |
+| A link from Claude opens the browser, not the app | On a computer, the page hands it to the app: click **Open in Rumbo** and let the browser open Rumbo (tick *Always allow*). Chose **Open here instead** before? **Settings → Use it everywhere → Let the app take them again**, or turn on **Open links in the app**. On Android 12 and later, allow the app to open them once: Rumbo's **Settings → Use it everywhere → Open settings → Add link → divaor.github.io**. Or paste the link in the app's search box. |
 | Listen says it cannot read aloud, or nothing is heard | The browser has no voices: try another browser (Edge and Chrome have good ones), install voices (Settings → Read aloud says how), or use a speech server. |
 | "Could not reach the speech server" | Kokoro (or your server) isn't running, or the address is wrong. In a browser, a server at `localhost` works only on that computer; use the desktop app, or an https server like OpenAI. |
 | The plan doesn't update by itself | It needs the setting on (Settings → Model), a model connected and the app open (in a browser, its tab in front); it waits 2 hours after the last plan and for an item done, started or added since. |

@@ -63,14 +63,51 @@ function watchPage() {
 
 // ---- What the app was given: links, things shared with it ----
 
-/** tracker-app://item/<id>, new, voice, open → { kind: 'item', id } | { kind: 'new' | 'voice' | 'open' }, or null. */
+// Links into the web app the app takes (its https intent filter, once approved in Android's settings).
+const WEB_APP = { origin: 'https://divaor.github.io', path: '/tracking_app' };
+// A route's part: what a hash's path may hold (as electron/appLinks.cjs reads it).
+const PART = /^[A-Za-z0-9\-._~!$&'()*+,;=:@%]+$/;
+
+/** A route path as the app opens it: { kind: 'item', id }, { kind: 'route', hash }, { kind: 'open' } (the Overview), or null. */
+function routeOfPath(path) {
+  const parts = path.split('/').filter(Boolean);
+  if (parts.some((p) => !PART.test(p) || p === '.' || p === '..')) return null;
+  if (!parts.length) return { kind: 'open' };
+  if (parts[0] === 'item' && parts.length === 2) {
+    try {
+      return { kind: 'item', id: decodeURIComponent(parts[1]) };
+    } catch {
+      return null;
+    }
+  }
+  return { kind: 'route', hash: `#/${parts.join('/')}` };
+}
+
+/**
+ * What a link opens in the app: tracker-app://item/<id> → { kind: 'item', id }; new, voice, open
+ * (the icon's shortcuts, a notification) → { kind }; tracker-app://open/<route> (a browser handing
+ * a link over: handoff.js) and https://divaor.github.io/tracking_app/#/<route> (Claude's links)
+ * → { kind: 'item', id } or { kind: 'route', hash: '#/<route>' } ({ kind: 'open' } for the
+ * Overview). Null for anything else.
+ */
 export function routeOfLink(url) {
-  const m = /^tracker-app:\/\/([^?#]*)/i.exec(url ?? '');
-  if (!m) return null;
-  const path = m[1].replace(/^\/+|\/+$/g, '');
-  const item = /^item\/([A-Za-z0-9_-]+)$/.exec(path);
-  if (item) return { kind: 'item', id: item[1] };
-  return ['new', 'voice', 'open'].includes(path) ? { kind: path } : null;
+  const text = String(url ?? '');
+  const m = /^tracker-app:\/\/([^?#]*)/i.exec(text);
+  if (m) {
+    const path = m[1].replace(/^\/+|\/+$/g, '');
+    const item = /^item\/([A-Za-z0-9_-]+)$/.exec(path);
+    if (item) return { kind: 'item', id: item[1] };
+    if (path.startsWith('open/')) return routeOfPath(path.slice(5));
+    return ['new', 'voice', 'open'].includes(path) ? { kind: path } : null;
+  }
+  let link;
+  try {
+    link = new URL(text);
+  } catch {
+    return null;
+  }
+  if (link.origin !== WEB_APP.origin || link.pathname.replace(/\/(index\.html)?$/, '') !== WEB_APP.path) return null;
+  return routeOfPath(link.hash.replace(/^#\/?/, '').split('?')[0]);
 }
 
 /**
@@ -265,13 +302,25 @@ function install() {
     },
     // Open in editor goes to Tracker Editor's app when it is installed.
     hasEditorApp: () => call('appInstalled', { package: EDITOR_PACKAGE }).then((r) => Boolean(r.installed), () => false),
-    // Links to items (tracker-app://item/<id>, from Claude's messages or another app).
+    // Links to items (tracker-app://item/<id>, Claude's https links, from its messages or another app).
     onOpenItem(callback) {
       const run = () => {
         for (const route of [...queue.routes]) {
           if (route.kind !== 'item') continue;
           queue.routes.splice(queue.routes.indexOf(route), 1);
           callback(route.id);
+        }
+      };
+      run();
+      return subscribe('routes', run);
+    },
+    // Links to any other route ('#/release-board/…', '#/days/…'): tracker-app://open/<route>, Claude's https links.
+    onOpenRoute(callback) {
+      const run = () => {
+        for (const route of [...queue.routes]) {
+          if (route.kind !== 'route') continue;
+          queue.routes.splice(queue.routes.indexOf(route), 1);
+          callback(route.hash);
         }
       };
       run();
@@ -313,6 +362,13 @@ function install() {
         ask: () => call('notifyAsk'),
         settings: () => call('notifySettings'),
         check: () => call('notifyCheck'),
+      },
+      // Claude's links (https://divaor.github.io/tracking_app/…) open here once Android allows it:
+      // state() → { sdk, host, state: verified | selected | none | unknown | unsupported, allowed }
+      // (handoff.js linksNeedApproval); settings() opens the app's "Open by default" page (Add link).
+      links: {
+        state: () => call('linkState'),
+        settings: () => call('linkSettings'),
       },
       // The status and navigation bars' icons follow the page's theme.
       barStyle: (dark) => cap.nativePromise('SystemBars', 'setStyle', { style: dark ? 'DARK' : 'LIGHT' }).catch(() => {}),

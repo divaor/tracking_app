@@ -15,6 +15,8 @@ import { ModelCard, QuickAddCard } from './modelCard.js';
 import { ReadAloudCard } from './readAloudCard.js';
 import { saveToDevice } from '../saveFile.js';
 import { isAndroidApp } from '../platform.js';
+import { appPlatform, linksNeedApproval, WEB_HOST } from '../handoff.js';
+import { inApp } from './handoff.js';
 
 const SETUP_PREFIX = 'tracker-setup:';
 const SYNC_FIELDS = ['owner', 'repo', 'branch', 'path', 'device', 'autoSync'];
@@ -356,24 +358,60 @@ function DataCard({ actions, items }) {
   </${Card}>`;
 }
 
+/**
+ * A browser: links into the app (Claude's) go to the Rumbo app when this browser has none of your
+ * data, or always with this on (handoff.js); Open here instead keeps them here (`linksHere`).
+ */
+function LinksField({ platform }) {
+  const s = getSettings();
+  return html`<div class="links-field">
+    <label class="field checkbox">
+      <input type="checkbox" checked=${Boolean(s.openItemsInApp)} onChange=${(e) => saveSettings({ openItemsInApp: e.currentTarget.checked, linksHere: false })} />
+      <span>Open links in the app<small>Links to Rumbo opened in this browser (Claude’s, an item’s, a board’s) go to the Rumbo app on this ${platform === 'android' ? 'phone' : 'computer'}. Off: only when this browser has none of your data.</small></span>
+    </label>
+    ${s.linksHere &&
+    html`<p class="muted small">Links stay in this browser: you chose <em>Open here instead</em>. <button type="button" class="btn link" onClick=${() => saveSettings({ linksHere: false })}>Let the app take them again</button></p>`}
+  </div>`;
+}
+
+/** The Android app: whether Claude's links (the web app's) open here, and where Android is told so. */
+function AndroidLinks() {
+  const links = window.desktop?.android?.links;
+  const [state, setState] = useState(null);
+  useEffect(() => {
+    if (!links) return undefined;
+    const read = () => links.state().then(setState, () => setState(null));
+    read();
+    // Back from Android's settings: read again.
+    const onVisible = () => document.visibilityState === 'visible' && read();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
+  if (!state) return null;
+  if (linksNeedApproval(state)) {
+    return html`<p class="notice warn"><${Icon} name="link" size=${16} /><span>Claude’s Rumbo links open in the browser. To open them here: <strong>Open by default → Add link → ${WEB_HOST}</strong>.
+      <button type="button" class="btn link" onClick=${() => links.settings().catch(() => {})}>Open settings</button></span></p>`;
+  }
+  if (state.state === 'verified' || state.state === 'selected') return html`<p class="notice ok"><${Icon} name="check" size=${16} /><span>Claude’s Rumbo links (${WEB_HOST}) open in this app.</span></p>`;
+  return null;
+}
+
 function AppsCard({ installPrompt, onInstall }) {
   const isWeb = !window.desktop;
+  const platform = !inApp() && appPlatform(navigator.userAgent, navigator.maxTouchPoints ?? 0);
   return html`<${Card} title="Use it everywhere" icon="install">
     <div class="apps">
       <div>
         <h3>Phone</h3>
         <p><strong>Android:</strong> the Rumbo app, from the repository’s <em>Releases</em> (<code>Rumbo-…apk</code>), best with Obtainium, which keeps it up to date: share things to it, notifications while it is closed, the phone’s voices. <strong>iPhone</strong> (or any phone): open the web version (GitHub Pages) in the browser and install it: on iPhone tap <em>Share → Add to Home Screen</em>. Both work offline and sync when online.</p>
         ${isWeb && installPrompt && html`<button type="button" class="btn primary sm" onClick=${onInstall}><${Icon} name="install" size=${15} />Install this app</button>`}
+        ${isAndroidApp() && html`<${AndroidLinks} />`}
+        ${platform === 'android' && html`<${LinksField} platform=${platform} />`}
       </div>
       <div>
         <h3>Computers</h3>
         <p>Download the desktop app from the repository’s <em>Releases</em> page (Windows installer or portable .exe, macOS .dmg, Linux AppImage), or run it from a clone with <code>npm install</code> and <code>npm start</code>.</p>
-        ${isWeb &&
-        !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) &&
-        html`<label class="field checkbox">
-          <input type="checkbox" checked=${getSettings().openItemsInApp} onChange=${(e) => saveSettings({ openItemsInApp: e.currentTarget.checked })} />
-          <span>Open item links in the desktop app<small>A link to an item that is not in this browser (as Claude gives) goes to the Rumbo app on this computer</small></span>
-        </label>`}
+        ${platform === 'desktop' && html`<${LinksField} platform=${platform} />`}
       </div>
     </div>
   </${Card}>`;

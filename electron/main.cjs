@@ -22,10 +22,9 @@ const REPO_URL = 'https://github.com/divaor/tracking_app';
 const SECRET_KEYS = new Set(['github-token', 'llm-api-key', 'llm-webhook-secret', 'llm-key-local', 'llm-key-anthropic', 'llm-key-openai', 'llm-key-gemini', 'llm-key-openrouter', 'llm-key-mistral', 'llm-key-groq', 'llm-key-custom', 'tts-server-key']);
 // Tracker Editor's desktop app opens tracker-editor:// links.
 const EDITOR_SCHEME = 'tracker-editor:';
-// This app opens tracker-app://item/<id> links (a browser without the item hands them over: app/js/itemLinks.js),
-// and links to items on the web app clicked in it.
-const LINK_SCHEME = 'tracker-app';
-const WEB_APP_URL = 'https://divaor.github.io/tracking_app/';
+// This app opens tracker-app://item/<id> and tracker-app://open/<route> links (a browser without
+// the person's data hands Claude's links over: app/js/handoff.js), and links into the web app clicked in it.
+const { LINK_SCHEME, itemOfRoute, routeOfLink } = require('./appLinks.cjs');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -42,8 +41,8 @@ if (process.defaultApp && process.argv.length >= 2) app.setAsDefaultProtocolClie
 else app.setAsDefaultProtocolClient(LINK_SCHEME);
 
 let mainWindow = null;
-// An item to open once the page has loaded (a link that started the app).
-let pendingItem = null;
+// A route to open once the page has loaded (a link that started the app): '#/item/<id>', '#/release-board/…'.
+let pendingRoute = null;
 let tray = null;
 let quitting = false;
 
@@ -474,29 +473,32 @@ function showWindow() {
   mainWindow.focus();
 }
 
-/** The item a tracker-app:// link, or a link to an item on the web app, opens; null for other links. */
-function itemOfLink(link) {
-  try {
-    const url = new URL(link);
-    const id = url.protocol === `${LINK_SCHEME}:` ? `${url.host}${url.pathname}`.match(/^item\/([^/?#]+)/)?.[1] : link.startsWith(WEB_APP_URL) ? url.hash.match(/^#\/item\/([^/?#]+)/)?.[1] : null;
-    return id ? decodeURIComponent(id) : null;
-  } catch {
-    return null;
-  }
-}
-
-function openItem(id) {
+/**
+ * Opens a route (appLinks.cjs routeOfLink): in the window when its page is up (an item through
+ * open-item, which syncs first when it is not here yet; any other route through open-route),
+ * else when the page loads (its address's hash).
+ */
+function openRoute(hash) {
   if (!app.isReady()) {
-    pendingItem = id;
+    pendingRoute = hash;
     return;
   }
   if (mainWindow && !mainWindow.webContents.isLoading()) {
     showWindow();
-    mainWindow.webContents.send('open-item', id);
+    const item = itemOfRoute(hash);
+    if (item) mainWindow.webContents.send('open-item', item);
+    else if (hash !== '#/') mainWindow.webContents.send('open-route', hash);
   } else {
-    pendingItem = id;
+    pendingRoute = hash;
     showWindow();
   }
+}
+
+/** A link handed to the app (argv, macOS's open-url) or clicked in it: true when it is one of ours. */
+function openLink(link) {
+  const hash = routeOfLink(link);
+  if (hash) openRoute(hash);
+  return Boolean(hash);
 }
 
 function send(command) {
@@ -582,17 +584,13 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    const item = itemOfLink(url);
-    if (item) openItem(item);
-    else if (isSafeExternal(url)) shell.openExternal(url);
+    if (!openLink(url) && isSafeExternal(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (url.startsWith(`${APP_ORIGIN}/`)) return;
     event.preventDefault();
-    const item = itemOfLink(url);
-    if (item) openItem(item);
-    else if (isSafeExternal(url)) shell.openExternal(url);
+    if (!openLink(url) && isSafeExternal(url)) shell.openExternal(url);
   });
 
   mainWindow.on('close', (event) => {
@@ -611,9 +609,9 @@ function createWindow() {
     mainWindow = null;
   });
 
-  // The page opens #/item/<id> itself as it starts.
-  mainWindow.loadURL(`${APP_ORIGIN}/index.html${pendingItem ? `#/item/${encodeURIComponent(pendingItem)}` : ''}`);
-  pendingItem = null;
+  // The page opens its route (#/item/<id>, #/release-board/…) itself as it starts.
+  mainWindow.loadURL(`${APP_ORIGIN}/index.html${pendingRoute && pendingRoute !== '#/' ? pendingRoute : ''}`);
+  pendingRoute = null;
 }
 
 function buildMenu() {
@@ -677,16 +675,15 @@ function buildMenu() {
 }
 
 app.on('second-instance', (_event, argv) => {
-  const item = argv.map(itemOfLink).find(Boolean);
-  if (item) openItem(item);
+  const hash = argv.map((arg) => routeOfLink(arg)).find(Boolean);
+  if (hash) openRoute(hash);
   else showWindow();
 });
 
 // macOS hands links over here (also before the app is ready).
 app.on('open-url', (event, url) => {
   event.preventDefault();
-  const item = itemOfLink(url);
-  if (item) openItem(item);
+  if (!openLink(url) && app.isReady()) showWindow();
 });
 
 app.whenReady().then(() => {
@@ -700,7 +697,7 @@ app.whenReady().then(() => {
   });
 
   buildMenu();
-  pendingItem ??= process.argv.map(itemOfLink).find(Boolean) ?? null;
+  pendingRoute ??= process.argv.map((arg) => routeOfLink(arg)).find(Boolean) ?? null;
   pendingAdds.push(...readJson('quick-adds.json', []));
   registerQuickAdd();
   createWindow();

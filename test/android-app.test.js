@@ -10,6 +10,11 @@ test('links to the app: items, the icon shortcuts, a notification', () => {
   assert.deepEqual(routeOfLink('tracker-app://new'), { kind: 'new' });
   assert.deepEqual(routeOfLink('tracker-app://voice'), { kind: 'voice' });
   assert.deepEqual(routeOfLink('tracker-app://open'), { kind: 'open' });
+  // A browser handing a link over (handoff.js), and Claude's links to the web app (the https filter).
+  assert.deepEqual(routeOfLink('tracker-app://open/release-board/acme/decision/D2'), { kind: 'route', hash: '#/release-board/acme/decision/D2' });
+  assert.deepEqual(routeOfLink('https://divaor.github.io/tracking_app/#/item/mz1example-0123456789abcdef'), { kind: 'item', id: 'mz1example-0123456789abcdef' });
+  assert.deepEqual(routeOfLink('https://divaor.github.io/tracking_app/#/days/2026-11-02'), { kind: 'route', hash: '#/days/2026-11-02' });
+  assert.equal(routeOfLink('https://divaor.github.io/tracker-editor/#/file/1'), null, 'Tinta’s links are not the app’s');
   assert.equal(routeOfLink('tracker-app://item/../x'), null);
   assert.equal(routeOfLink('tracker-editor://file/1'), null);
   assert.equal(routeOfLink('https://example.com'), null);
@@ -75,7 +80,7 @@ test('the Android app: its id, the files it shares, its parts in step', async ()
   assert.equal(config.appId, 'com.divaor.tracker');
   assert.equal(config.webDir, 'app');
   const manifest = await readFile(new URL('../android/app/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
-  for (const needed of ['android.intent.action.SEND', 'android.intent.action.SEND_MULTIPLE', 'android:scheme="tracker-app"', 'android.intent.action.PROCESS_TEXT', '.ChangesJob', 'POST_NOTIFICATIONS', 'RECOGNIZE_SPEECH', 'TTS_SERVICE']) {
+  for (const needed of ['android.intent.action.SEND', 'android.intent.action.SEND_MULTIPLE', 'android:scheme="tracker-app"', 'android:autoVerify="true"', 'android:host="divaor.github.io"', 'android.intent.action.PROCESS_TEXT', '.ChangesJob', 'POST_NOTIFICATIONS', 'RECOGNIZE_SPEECH', 'TTS_SERVICE']) {
     assert.ok(manifest.includes(needed), `the manifest has ${needed}`);
   }
   const gradle = await readFile(new URL('../android/app/build.gradle', import.meta.url), 'utf8');

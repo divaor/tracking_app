@@ -69,4 +69,10 @@ contextBridge.exposeInMainWorld('desktop', {
     ipcRenderer.on('open-item', listener);
     return () => ipcRenderer.removeListener('open-item', listener);
   },
+  // Any other route to open ('#/release-board/…', '#/days/…'), from tracker-app://open/<route> or a link to the web app.
+  onOpenRoute(callback) {
+    const listener = (_event, hash) => typeof hash === 'string' && hash.startsWith('#/') && callback(hash);
+    ipcRenderer.on('open-route', listener);
+    return () => ipcRenderer.removeListener('open-route', listener);
+  },
 });
