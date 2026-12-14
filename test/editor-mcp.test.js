@@ -295,3 +295,230 @@ test('an editor index that cannot be parsed is left alone', async () => {
   assert.equal(github.read(EDITOR_INDEX), '{ not json');
   assert.equal(github.commits.length, 0);
 });
+
+// ---- Comments on notes (Tinta 0.65: the record's `comments`, mcp/editorComments.js) ----
+
+const AT = '2026-10-02T00:00:00.000Z';
+// A comment as Tinta writes it: on `quote` in `text`, its first note `note` by the user.
+function tintaComment(id, text, quote, note, fields = {}) {
+  const from = text.indexOf(quote);
+  const to = from + quote.length;
+  const line = text.slice(0, from).split('\n').length;
+  return { id, from, to, quote, before: text.slice(Math.max(0, from - 32), from), after: text.slice(to, to + 32), line, resolved: false, created: AT, updated: AT, notes: [{ id: `${id}n1`, by: 'me', who: '', at: AT, text: note }], ...fields };
+}
+const NOTE = '# Plan\n\nShip the sync fix on Friday.\nThen tell the team.\n';
+
+test('read_editor_file returns the comments, placed in the text as it is now, open ones first', async () => {
+  const { github, call } = setup();
+  const before = '# Plan\n\nShip the sync fix on Friday.\nThen tell the team.\n';
+  seed(github, [
+    {
+      id: 'n',
+      name: 'plan.md',
+      // Two lines were added above since the comments were made: their lines follow the words.
+      text: `# Plan\n\nWhy: users lose edits.\nSoon.\n\nShip the sync fix on Friday.\nThen tell the team.\n`,
+      comments: [
+        tintaComment('c2', before, 'tell the team', 'Which team?', { resolved: true, notes: [{ id: 'c2n1', by: 'me', who: '', at: AT, text: 'Which team?' }, { id: 'c2n2', by: 'model', who: 'Qwen', at: AT, text: 'The sync team.' }] }),
+        tintaComment('c1', before, 'on Friday', 'Too soon?', { notes: [{ id: 'c1n1', by: 'me', who: '', at: AT, text: 'Too soon?' }, { id: 'c1n2', at: AT, deleted: true, edited: AT }] }),
+        { id: 'gone', updated: AT, deleted: true },
+        tintaComment('c3', before, 'Ship', 'Not a word left', { quote: 'Ship it now', from: 8, to: 19 }),
+        { junk: true },
+      ],
+    },
+    { id: 'none', name: 'none.md', text: 'nothing' },
+  ]);
+  const read = (await call('read_editor_file', { id: 'n' })).data;
+  assert.equal(read.openComments, 2);
+  assert.deepEqual(read.comments, [
+    { id: 'c3', line: 3, quote: 'Ship it now', resolved: false, notes: [{ by: 'me', who: '', at: AT, text: 'Not a word left' }], orphan: true },
+    { id: 'c1', line: 6, quote: 'on Friday', resolved: false, notes: [{ by: 'me', who: '', at: AT, text: 'Too soon?' }] },
+    { id: 'c2', line: 7, quote: 'tell the team', resolved: true, notes: [{ by: 'me', who: '', at: AT, text: 'Which team?' }, { by: 'model', who: 'Qwen', at: AT, text: 'The sync team.' }] },
+  ]);
+  assert.equal(read.commentsNote, undefined);
+  assert.ok(!('comments' in (await call('read_editor_file', { id: 'none' })).data));
+  // Lists say how many are open.
+  const listed = (await call('list_editor_files')).data.files;
+  assert.deepEqual(listed.map((f) => [f.id, f.openComments]), [['none', undefined], ['n', 2]]);
+});
+
+test('read_editor_file keeps comments within the page: at most 50, the rest counted', async () => {
+  const { github, call } = setup();
+  const text = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
+  const comments = Array.from({ length: 60 }, (_, i) => tintaComment(`c${i}`, text, `line ${i}`, `note ${i} ${'x'.repeat(40)}`));
+  seed(github, [{ id: 'many', name: 'many.txt', text, comments }]);
+  const read = (await call('read_editor_file', { id: 'many' })).data;
+  assert.equal(read.comments.length, 50);
+  assert.match(read.commentsNote, /10 more comments are not shown/);
+  assert.ok(JSON.stringify(read).length < MAX_READ_CHARS + 2000);
+
+  // A long file with long threads: comments take at most a third of the page, the text the rest.
+  const long = 'a'.repeat(MAX_READ_CHARS * 2);
+  const big = Array.from({ length: 40 }, (_, i) => ({ ...tintaComment(`b${i}`, long, 'a', 'x'), from: i, to: i + 1, notes: Array.from({ length: 10 }, (_, k) => ({ id: `b${i}n${k}`, by: 'me', who: '', at: AT, text: 'y'.repeat(1400) })) }));
+  seed(github, [{ id: 'long', name: 'long.txt', text: long, comments: big }]);
+  const page = (await call('read_editor_file', { id: 'long' })).data;
+  assert.ok(page.comments.length >= 1 && page.comments.length < 40);
+  assert.ok(JSON.stringify(page.comments).length <= MAX_READ_CHARS / 3);
+  assert.equal(page.content.length + JSON.stringify(page.comments).length, MAX_READ_CHARS);
+  assert.equal(page.nextOffset, page.content.length);
+  assert.match(page.commentsNote, /not shown here/);
+});
+
+test('comment_editor_file adds Claude\'s comment on the first place of the quote, changing only the record\'s comments', async () => {
+  const { github, call, index, record } = setup();
+  const theirs = { ...tintaComment('mine', NOTE, 'Plan', 'Rename it'), future: { kept: true } };
+  const [orig] = seed(github, [{ id: 'n', name: 'plan.md', text: `${NOTE}Ship the docs too.\n`, comments: [theirs], extraField: 'kept' }]);
+  const commits = github.commits.length;
+
+  const res = await call('comment_editor_file', { id: 'n', quote: 'Ship', comment: 'Friday is a release freeze.' });
+  assert.equal(res.isError, false, res.text);
+  assert.equal(res.data.action, 'added');
+  assert.deepEqual(res.data.comment, { id: res.data.comment.id, line: 3, quote: 'Ship', resolved: false, notes: [{ by: 'claude', who: 'Claude', at: res.data.comment.notes[0].at, text: 'Friday is a release freeze.' }] });
+  assert.equal(res.data.file.openComments, 2);
+
+  const saved = record('n');
+  const [kept, added] = saved.comments;
+  assert.deepEqual(kept, theirs);
+  assert.deepEqual(Object.keys(added), ['id', 'from', 'to', 'quote', 'before', 'after', 'line', 'resolved', 'created', 'updated', 'notes']);
+  assert.match(added.id, /^c[a-z0-9]+$/);
+  assert.deepEqual([added.from, added.to, added.quote, added.before, added.after, added.line, added.resolved], [8, 12, 'Ship', '# Plan\n\n', ' the sync fix on Friday.\nThen te', 3, false]);
+  assert.equal(added.created, added.updated);
+  assert.deepEqual(added.notes, [{ id: `${added.id}n1`, by: 'claude', who: 'Claude', at: added.created, text: 'Friday is a release freeze.' }]);
+  // The record's metadata and text stay: comments are joined on their own in Tinta.
+  const { comments: _, ...rest } = saved;
+  const { comments: __, ...origRest } = orig;
+  assert.deepEqual(rest, origRest);
+  assert.equal(github.read('editor/files/n/plan.md'), `${NOTE}Ship the docs too.\n`);
+  assert.deepEqual(index().custom, { keep: true });
+  assert.deepEqual(github.commits.slice(commits).map((c) => c.path), [EDITOR_INDEX]);
+  assert.match(github.commits.at(-1).message, /^Editor: comment on “plan\.md” \(via Claude Code\)$/);
+
+  // Spaces around the quote are forgiven, as in Tinta's review; a quote not there is refused.
+  const loose = await call('comment_editor_file', { id: 'plan.md', quote: '  tell the team \n', comment: 'Which one?' });
+  assert.equal(loose.data.comment.quote, 'tell the team');
+  assert.equal(loose.data.comment.line, 4);
+  const before = github.read(EDITOR_INDEX);
+  const missing = await call('comment_editor_file', { id: 'n', quote: 'on Monday', comment: 'x' });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /“on Monday” is not in the text of “plan\.md”.*nothing was added/);
+  assert.match((await call('comment_editor_file', { id: 'n', quote: 'x'.repeat(401), comment: 'x' })).text, /at most 400/);
+  assert.match((await call('comment_editor_file', { id: 'n', quote: 'Ship', comment: 'x'.repeat(4001) })).text, /limit is 4,000/);
+  assert.match((await call('comment_editor_file', { id: 'n', quote: 'Ship' })).text, /comment is required/);
+  assert.match((await call('comment_editor_file', { id: 'n', comment: 'x' })).text, /Pass one of quote/);
+  assert.match((await call('comment_editor_file', { id: 'n', quote: 'Ship', reply_to: 'mine', comment: 'x' })).text, /Pass one of quote/);
+  assert.equal(github.read(EDITOR_INDEX), before);
+});
+
+test('comment_editor_file replies in a thread and resolves, keeping the other notes and comments as they are', async () => {
+  const { github, call, record } = setup();
+  const odd = { id: 'mine', from: 8, to: 12, quote: 'Ship', before: '# Plan\n\n', after: ' the', line: 3, resolved: false, created: AT, updated: '2026-10-02T00:00:00Z', notes: [{ id: 'mine-n1', by: 'me', who: '', at: AT, text: 'Ready?', reactions: ['👍'] }] };
+  const other = tintaComment('other', NOTE, 'Then', 'Left alone');
+  seed(github, [{ id: 'n', name: 'plan.md', text: NOTE, comments: [odd, other] }]);
+
+  const reply = await call('comment_editor_file', { id: 'n', reply_to: 'mine', comment: 'Yes, the tests pass.' });
+  assert.equal(reply.isError, false, reply.text);
+  assert.equal(reply.data.action, 'replied');
+  assert.deepEqual(reply.data.comment.notes.map((n) => [n.by, n.who, n.text]), [['me', '', 'Ready?'], ['claude', 'Claude', 'Yes, the tests pass.']]);
+  let [mine, kept] = record('n').comments;
+  assert.deepEqual(kept, other);
+  assert.deepEqual(mine.notes[0], odd.notes[0]);
+  assert.equal(mine.notes.length, 2);
+  assert.match(mine.notes[1].id, /^minen2[a-z0-9]{1,3}$/);
+  assert.ok(mine.updated > AT);
+  assert.equal(mine.resolved, false);
+  assert.equal(mine.created, AT);
+  assert.match(github.commits.at(-1).message, /^Editor: reply to a comment on “plan\.md”/);
+
+  // Resolving with a last word: the note, then resolved, one write.
+  const commits = github.commits.length;
+  const done = await call('comment_editor_file', { id: 'n', resolve: 'mine', comment: 'Shipped.' });
+  assert.equal(done.data.action, 'resolved');
+  assert.equal(github.commits.length, commits + 1);
+  const was = mine.updated;
+  [mine] = record('n').comments;
+  assert.equal(mine.resolved, true);
+  assert.ok(mine.updated > was);
+  assert.deepEqual(mine.notes.map((n) => n.text), ['Ready?', 'Yes, the tests pass.', 'Shipped.']);
+  assert.match(github.commits.at(-1).message, /^Editor: resolve a comment on “plan\.md”/);
+
+  // Resolved already: nothing written.
+  const again = await call('comment_editor_file', { id: 'n', resolve: 'mine' });
+  assert.equal(again.data.action, 'unchanged');
+  assert.equal(github.commits.length, commits + 1);
+  // A reply to a resolved comment keeps it resolved (as in Tinta).
+  await call('comment_editor_file', { id: 'n', reply_to: 'mine', comment: 'Reopen if it breaks.' });
+  assert.equal(record('n').comments[0].resolved, true);
+  // Resolving the other without a note.
+  await call('comment_editor_file', { id: 'n', resolve: 'other' });
+  assert.deepEqual(record('n').comments[1].notes, other.notes);
+  assert.equal(record('n').comments[1].resolved, true);
+
+  seed(github, [{ id: 'n', name: 'plan.md', text: NOTE, comments: [{ id: 'gone', updated: AT, deleted: true }] }]);
+  assert.match((await call('comment_editor_file', { id: 'n', reply_to: 'gone', comment: 'x' })).text, /No comment “gone” on “plan\.md”.*read_editor_file/);
+  assert.match((await call('comment_editor_file', { id: 'n', resolve: 'nope' })).text, /No comment “nope”/);
+});
+
+test('a full thread is not cut: a new comment is asked for instead', async () => {
+  const { github, call, record } = setup();
+  const full = { ...tintaComment('full', NOTE, 'Ship', 'first'), notes: Array.from({ length: 50 }, (_, k) => ({ id: `full-n${k}`, by: 'me', who: '', at: AT, text: `note ${k}` })) };
+  seed(github, [{ id: 'n', name: 'plan.md', text: NOTE, comments: [full] }]);
+  const before = github.read(EDITOR_INDEX);
+  assert.match((await call('comment_editor_file', { id: 'n', reply_to: 'full', comment: 'one more' })).text, /50 notes.*new comment/);
+  assert.equal(github.read(EDITOR_INDEX), before);
+  // Resolving it without a note still works.
+  await call('comment_editor_file', { id: 'n', resolve: 'full' });
+  assert.equal(record('n').comments[0].notes.length, 50);
+});
+
+test('comments are never read or added on encrypted or locked files', async () => {
+  const { github, call } = setup();
+  const sealed = `${ENCRYPTED_MARK}\nc2VjcmV0`;
+  const locked = `${LOCKED_MARK}\n{"v":1}\nZGVwbG95\n`;
+  const stray = [tintaComment('c', 'Ship it', 'Ship', 'should not show')];
+  seed(github, [
+    { id: 'flag', name: 'flag.md', encrypted: true, text: sealed, comments: stray },
+    { id: 'mark', name: 'mark.md', text: sealed, comments: stray },
+    { id: 'lock', name: 'lock.md', text: locked, comments: stray },
+  ]);
+  const before = github.read(EDITOR_INDEX);
+  for (const id of ['flag', 'mark', 'lock']) {
+    const read = await call('read_editor_file', { id });
+    assert.equal(read.data.encrypted, true);
+    assert.ok(!('comments' in read.data));
+    assert.ok(!read.text.includes('should not show'));
+    for (const args of [{ quote: 'c2VjcmV0', comment: 'x' }, { reply_to: 'c', comment: 'x' }, { resolve: 'c' }]) {
+      const res = await call('comment_editor_file', { id, ...args });
+      assert.equal(res.isError, true);
+      assert.match(res.text, id === 'lock' ? /locked with a password.*no comments here/ : /end-to-end encrypted.*no comments here/);
+    }
+  }
+  assert.equal((await call('list_editor_files')).data.files.find((f) => f.id === 'flag').openComments, undefined);
+  assert.equal(github.read(EDITOR_INDEX), before);
+});
+
+test('the index keeps the comments field when a file is saved, renamed or commented on after a conflict', async () => {
+  const { github, call, record } = setup();
+  const theirs = [tintaComment('c1', NOTE, 'Ship', 'Ready?'), { id: 'old', updated: AT, deleted: true }];
+  seed(github, [{ id: 'n', name: 'plan.md', text: NOTE, comments: theirs }]);
+
+  await call('save_editor_file', { id: 'n', content: `${NOTE}More.\n` });
+  assert.deepEqual(record('n').comments, theirs);
+  await call('save_editor_file', { id: 'n', name: 'plan v2.md', tags: ['x'] });
+  assert.deepEqual(record('n').comments, theirs);
+
+  // Another device writes the index between the read and the write: its changes and comments stay.
+  github.failNextPut(EDITOR_INDEX, 409, () => {
+    const data = JSON.parse(github.read(EDITOR_INDEX));
+    data.files[0] = { ...data.files[0], name: 'renamed elsewhere.md', updatedAt: '2026-11-01T00:00:00.000Z', comments: [...data.files[0].comments, tintaComment('phone', NOTE, 'Then', 'From the phone')] };
+    github.write('editor/files/n/renamed elsewhere.md', `${NOTE}More.\n`);
+    data.files.push({ id: 'b', name: 'b.md', createdAt: AT, updatedAt: AT });
+    github.write(EDITOR_INDEX, JSON.stringify(data));
+  });
+  const res = await call('comment_editor_file', { id: 'n', reply_to: 'c1', comment: 'Yes.' });
+  assert.equal(res.isError, false, res.text);
+  const saved = record('n');
+  assert.equal(saved.name, 'renamed elsewhere.md');
+  assert.equal(saved.updatedAt, '2026-11-01T00:00:00.000Z');
+  assert.deepEqual(saved.comments.map((c) => c.id), ['c1', 'old', 'phone']);
+  assert.deepEqual(saved.comments[0].notes.map((n) => n.text), ['Ready?', 'Yes.']);
+  assert.ok(record('b'));
+});

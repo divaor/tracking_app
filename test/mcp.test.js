@@ -46,6 +46,7 @@ test('initialize, tools/list and prompts follow the MCP shape', async () => {
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'add_items',
     'attach_file',
+    'comment_editor_file',
     'delete_items',
     'export_board',
     'get_board',

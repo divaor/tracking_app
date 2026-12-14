@@ -5,6 +5,26 @@
 // and merge rule (newest updatedAt wins; the text is tracked by its blob sha).
 import { editorLink } from '../app/js/editorLinks.js';
 import { bumpTime, cleanProjectName, cleanTags, formatBytes, newId, nowIso } from '../app/js/model.js';
+import {
+  CLAUDE_NOTE,
+  MAX_COMMENTS,
+  MAX_NOTE,
+  MAX_NOTES,
+  MAX_QUOTE,
+  addNote,
+  cleanComment,
+  cleanComments,
+  commentId,
+  commentsForRead,
+  findQuote,
+  liveComments,
+  liveNotes,
+  newComment,
+  openCount,
+  placeComment,
+  setResolved,
+  shownComment,
+} from './editorComments.js';
 
 export const EDITOR_DIR = 'editor';
 export const EDITOR_INDEX = `${EDITOR_DIR}/index.json`;
@@ -94,6 +114,8 @@ export function createEditorFiles({ client, branch = '', device = 'Claude', edit
     out.modifiedAt = f.modifiedAt;
     if (f.modifiedBy) out.modifiedBy = f.modifiedBy;
     if (f.encrypted) out.encrypted = true;
+    const open = f.encrypted ? 0 : openCount(f.comments);
+    if (open) out.openComments = open;
     out.link = link(f.id);
     return out;
   };
@@ -134,10 +156,15 @@ export function createEditorFiles({ client, branch = '', device = 'Claude', edit
       const file = await client.getFile(contentPath(record), ref);
       if (!file) throw notUploaded(record);
       if (isEncrypted(record, file.text)) return { ...summary(record), encrypted: true, message: encryptedMessage(record, file.text) };
+      // The comments on it (Tinta 0.65), placed in the text as it is now, take up to a third of the page.
+      const { comments, left } = commentsForRead(file.text, record.comments, Math.floor(maxReadChars / 3));
       const start = Math.min(Math.max(Number(offset) || 0, 0), file.text.length);
-      const content = file.text.slice(start, start + maxReadChars);
+      const content = file.text.slice(start, start + maxReadChars - (comments.length ? JSON.stringify(comments).length : 0));
       const end = start + content.length;
-      return { ...summary(record), totalChars: file.text.length, offset: start, nextOffset: end < file.text.length ? end : undefined, content };
+      const out = { ...summary(record), totalChars: file.text.length, offset: start, nextOffset: end < file.text.length ? end : undefined, content };
+      if (comments.length) out.comments = comments;
+      if (left) out.commentsNote = `${left} more comment${left === 1 ? ' is' : 's are'} not shown here (${comments.length ? 'those not resolved come first' : 'too long to list'}); the user sees them in Tinta.`;
+      return out;
     },
 
     async search({ query, limit = SEARCH_MAX_MATCHES } = {}) {
@@ -258,6 +285,76 @@ export function createEditorFiles({ client, branch = '', device = 'Claude', edit
           if (stale) await client.deleteFile(contentPath(current), { sha: stale.sha, branch: ref, message: `Editor: rename “${current.name}” to “${record.name}” (via ${device})` }).catch(() => {});
         }
         return { created: !current, file: summary(record), path };
+      }
+    },
+
+    /**
+     * Claude's comment on a synced note (Tinta 0.65): a new one on the first place where `quote`
+     * is in its text, a note in the thread of comment `reply_to`, or comment `resolve` resolved
+     * (with a last note when `comment` is given). Only the record's `comments` change: not its
+     * text, nor its updatedAt (Tinta joins comments one by one, whichever record wins). Comments
+     * already there are written back as they were, but for the one changed.
+     */
+    async comment({ id, quote, comment, reply_to: replyTo, resolve: resolveId } = {}) {
+      const words = text(comment).trim();
+      const wanted = text(quote);
+      const target = text(replyTo).trim() || text(resolveId).trim();
+      const asks = [wanted.trim() && 'quote', text(replyTo).trim() && 'reply_to', text(resolveId).trim() && 'resolve'].filter(Boolean);
+      if (asks.length !== 1) throw new EditorError('Pass one of quote (a new comment on those words), reply_to (a reply in that comment\'s thread) or resolve (the comment to resolve), with the file\'s id.');
+      const [ask] = asks;
+      if (ask !== 'resolve' && !words) throw new EditorError('comment is required: the words of your comment.');
+      if (words.length > MAX_NOTE) throw new EditorError(`The comment is ${words.length.toLocaleString('en')} characters; the limit is ${MAX_NOTE.toLocaleString('en')}.`);
+      if (wanted.length > MAX_QUOTE) throw new EditorError(`quote is ${wanted.length} characters; give at most ${MAX_QUOTE}: a few words to a line, copied exactly from the text.`);
+      const freshId = commentId();
+
+      for (let attempt = 1; ; attempt++) {
+        const index = await loadIndex();
+        const current = resolve(index.files, id);
+        const refuse = (t = '') => new EditorError(`${encryptedMessage(current, t)} It has no comments here.`);
+        if (isEncrypted(current)) throw refuse();
+        const file = await client.getFile(contentPath(current), ref);
+        if (!file) throw notUploaded(current);
+        if (isEncrypted(current, file.text)) throw refuse(file.text);
+        const list = Array.isArray(current.comments) ? current.comments : [];
+        const at = now();
+        let written; // the comment as it goes into the index
+        let list2;
+        let action;
+        if (ask === 'quote') {
+          const place = findQuote(file.text, wanted);
+          if (!place) throw new EditorError(`“${wanted.length > 80 ? `${wanted.slice(0, 79)}…` : wanted}” is not in the text of “${current.name}”. Copy the words exactly from read_editor_file (the text as last synced); nothing was added.`);
+          const kept = cleanComments(list);
+          if (liveComments(kept).length >= MAX_COMMENTS || kept.length >= MAX_COMMENTS * 2 - 1) throw new EditorError(`“${current.name}” has as many comments as Tinta keeps; resolve or delete some in Tinta first.`);
+          written = newComment(file.text, place.from, place.to, words, { ...CLAUDE_NOTE, now: at, id: freshId });
+          list2 = [...list, written];
+          action = 'added';
+        } else {
+          const i = list.findIndex((c) => c?.id === target);
+          const was = i === -1 ? null : cleanComment(list[i]);
+          if (!was || was.deleted || !liveNotes(was).length) throw new EditorError(`No comment “${target}” on “${current.name}”. read_editor_file lists its comments with their ids.`);
+          if (words && was.notes.length >= MAX_NOTES) throw new EditorError(`That thread has ${MAX_NOTES} notes, as many as Tinta keeps; add a new comment instead.`);
+          if (ask === 'resolve' && was.resolved && !words) return { action: 'unchanged', note: 'It was resolved already.', file: summary(current), comment: shownComment(placeComment(file.text, was)) };
+          let next = words ? addNote(was, words, { ...CLAUDE_NOTE, now: at }) : was;
+          if (ask === 'resolve') next = setResolved(next, true, { now: at });
+          // The stored comment keeps what it holds (fields a newer Tinta may add too): only its new
+          // note, `resolved` and `updated` change.
+          const raw = list[i];
+          const added = next.notes.filter((n) => !was.notes.some((o) => o.id === n.id));
+          written = { ...raw, notes: [...(Array.isArray(raw.notes) ? raw.notes : []), ...added], resolved: next.resolved, updated: next.updated };
+          list2 = list.map((c, k) => (k === i ? written : c));
+          action = ask === 'resolve' ? 'resolved' : 'replied';
+        }
+
+        const record = { ...current, comments: list2 };
+        const files = index.files.map((f) => (f.id === current.id ? record : f));
+        const what = action === 'added' ? 'comment on' : action === 'replied' ? 'reply to a comment on' : 'resolve a comment on';
+        try {
+          await client.putFile(EDITOR_INDEX, { text: serializeEditorIndex(files, index.extra), sha: index.sha, branch: ref, message: `Editor: ${what} “${current.name}” (via ${device})` });
+        } catch (err) {
+          if (!isConflict(err) || attempt >= MAX_ATTEMPTS) throw err;
+          continue;
+        }
+        return { action, file: summary(record), comment: shownComment(placeComment(file.text, cleanComment(written))) };
       }
     },
   };

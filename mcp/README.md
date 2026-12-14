@@ -12,6 +12,7 @@ This folder is an MCP server that lets Claude read and update your tracker. Once
 | "What's on my tracker?" | Gives you an overview: counts, what's in progress, what's due soon and what's waiting for your review. |
 | "Check my tracker for feedback on the proposal and revise it" | Reads your decision and feedback, then sends a new version back into your review queue. |
 | "Check my tracker for comments" | Finds the items (any type) whose latest comment is yours, reads them, acts on them and replies in the comments. |
+| "Look at my comments on plan.md in Tinta" | Reads the note with your comments, answers them in their threads, resolves the ones it dealt with, and can add its own comments on exact words. |
 
 The review loop works like this:
 
@@ -185,6 +186,7 @@ Tools:
 - **`attach_file`**: attaches a picture, PDF or any other file (up to 10 MB) to an item, as the app does: downloaded from a public https link (`source_url`), given as base64 (`content_base64`, small files), or, with neither, through an upload link that a shell sends the file to (in Claude Code: `curl -sS -T screenshot.png '<link>'`). A file of the same name on the item is replaced.
 - **`get_board`**, **`get_board_records`**, **`update_board`**, **`set_session`**, **`import_board`**, **`export_board`**: a project's release board (`boards/<project>.json`: releases, features, tests, decisions, events, sessions, repos, actions, briefs, log). `get_board` says where it stands in a few lines (and what changed since a time); `update_board` changes records by id with only the fields given (dotted paths reach inside), adds a log line and says which session did it, in one commit that is redone on the newer version when another writer got there first; `import_board` brings in a release board page or its data file (an upload link for big ones), `export_board` gives it back in that format (a download link for big ones). The user ticks steps, commands and actions, decides decisions and comments on records in the app; `get_board` lists the comments Claude has not answered (`commentsAwaiting`) and `update_board` answers with `{ part, id, comment }` (on a command: `command`). Board changes that matter (a test failed, a release's status, a new decision or step for the user, a comment) are pushed to devices that chose **Release boards**.
 - **`list_editor_files`**, **`search_editor_files`**, **`read_editor_file`**, **`save_editor_file`**: your Tinta files (`editor/index.json` and `editor/files/<id>/<name>` in the data repo). Search covers the 60 most recently changed files. Saving creates a file or replaces its text, name, project or tags; the editor picks it up on its next sync. Files encrypted in the editor are never read or changed.
+- **`comment_editor_file`**: comments on a Tinta note (Tinta 0.65 keeps them in the note's record in `editor/index.json`). `read_editor_file` returns them (their lines found again in the text as it is now, those not resolved first) and lists show how many are open; this tool adds Claude's comment on the first place of some exact words, replies in a thread, or resolves a comment. Only the record's comments change, never the text, and every comment and note already there is written back as it was, so Tinta joins them with what its devices wrote. Encrypted and locked files have none.
 
 Prompts (slash commands in Claude Code): `use_project`, `send_proposal`, `release_board`, `update_tracker`, `check_feedback`.
 
@@ -229,5 +231,5 @@ The server code has no dependencies and uses only web-standard APIs, so it runs 
 - `oauth.js`: the authorization server.
 - `tools.js`: tool and prompt definitions, plus the instructions Claude sees.
 - `tracker.js`: reads and writes the data repo, using the app's `model.js` and `github.js`.
-- `editor.js`: Tinta files, in the editor's index format.
+- `editor.js`: Tinta files, in the editor's index format; `editorComments.js`: their comments (functions copied from Tinta's `comments.js`).
 - `notify.js` and `push.js`: push notifications (VAPID, encryption).
