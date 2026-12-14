@@ -11,14 +11,14 @@ import { AREAS, DECISIONS, KINDS, PRIORITIES, STATUSES, TYPE_IDS, safeFileName }
 
 export const SERVER_INFO = { name: 'tracker', title: 'Rumbo', version: APP_VERSION };
 
-export const INSTRUCTIONS = `Rumbo (formerly Tracker) is the user's personal tracker for tasks, ideas, Claude work and documents, used in its app on their computers and phone. Every write is a commit to a private GitHub repo.
+export const INSTRUCTIONS = `Rumbo (formerly Tracker) is the user's personal tracker for tasks, ideas, Claude work and documents, in its app on their computers and phone. Every write is a commit to a private GitHub repo.
 
 Model
 - Item types: task, idea, claude (Claude work: Claude Code sessions, PRs, chats, artifacts), doc (things for the user to read or review).
 - Status: pending → in_progress → done (docs show as To read → Reading → Read).
-- Items can carry files (proposal.md, report.html, pictures…) kept in the repo; read_file shows you a picture, attach_file adds one.
+- Items can carry files (proposal.md, pictures…) in the repo; read_file shows you a picture, attach_file adds one.
 - The user reviews docs by setting decision (approved | changes | rejected) and writing feedback.
-- Any item can have comments: the user's notes for you and your replies. awaitingReply marks an item whose latest comment is the user's.
+- Any item can have comments: the user's notes for you and your replies. awaitingReply: the latest comment is the user's.
 - Each item belongs to at most one project. Projects are in area work or personal; the user filters by them. Tags are free-form; use them for the repositories an item touches.
 
 How to handle requests
@@ -34,21 +34,22 @@ How to handle requests
 - A project's release board → get_board; after a merge, test, decision or step, update_board (set_session: your progress); answer its comments with update_board comment.
 
 Projects and tags
-- "For this conversation use project X (and tag with the repos you touch)" → remember it: pass project "X" on every add_items and send_document (and update_items when filing items), and tag with the repositories involved (one tag per repo).
-- Call list_projects before your first write to reuse the exact project and tag spellings. A new project: save_project (area work or personal; ask if unclear). New tags are created by using them.
+- "For this conversation use project X (and tag with the repos you touch)" → remember it: pass project "X" on every add_items and send_document (and update_items when filing items), and tag with the repos involved (one tag per repo).
+- Call list_projects before your first write to reuse exact project and tag spellings. A new project: save_project (area work or personal; ask if unclear). New tags: just use them.
 - Without such an instruction, set project only when it is obvious (a project named after the repo).
 
 Tinta files
 - The user's text editor, Tinta (formerly Tracker Editor), keeps notes, snippets and drafts in the same repo. Not tracker items: use the *_editor_file(s) tools.
-- "Save this to my editor" → save_editor_file with a name with extension (notes.md, query.sql…) and the COMPLETE text; project and tags as for items.
+- "Save this to my editor" → save_editor_file with a name with extension (notes.md…) and the COMPLETE text; project and tags as for items.
 - "Find X in my editor files", "what did I paste about Y" → search_editor_files, then read_editor_file. To change one, read it, then save_editor_file with its id and the full new text.
-- Encrypted files cannot be read or changed here: they open only in Tinta.
+- read_editor_file returns a file's comments; answer, resolve or add one with comment_editor_file.
+- Encrypted and locked files open only in Tinta.
 
 Conventions
 - Set url to the most relevant link (Claude session, PR, artifact) when you know it.
 - Keep titles short and specific; put details in notes (Markdown, checklists with "- [ ]").
-- Due dates are YYYY-MM-DD. Reuse existing tags instead of near-duplicates.
-- Never delete items unless the user explicitly asks. After a write, tell the user what changed and give the item link when there is one.`;
+- Reuse existing tags instead of near-duplicates; dates are YYYY-MM-DD.
+- Never delete items unless the user explicitly asks. After a write, tell the user what changed and give the item link if there is one.`;
 
 const str = (description) => ({ type: 'string', description });
 const enumOf = (values, description) => ({ type: 'string', enum: values, description });
@@ -476,7 +477,8 @@ export function createTools(getTracker, { uploads = null } = {}) {
     {
       name: 'read_editor_file',
       title: 'Read a Tinta file',
-      description: 'Read one Tinta file by id (or its exact name). Long files come in pages: pass nextOffset from the previous result as offset. End-to-end encrypted files cannot be read here.',
+      description:
+        "Read one Tinta file by id (or its exact name). Long files come in pages: pass nextOffset from the previous result as offset. Its comments come with it (comments: those not resolved first; each with its id, line, quote = the words it is on, resolved, and its thread's notes by the user ('me'), Tinta's model ('model') or you ('claude'); orphan: its words are no longer in the text). Answer them with comment_editor_file. End-to-end encrypted files cannot be read here.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -504,6 +506,25 @@ export function createTools(getTracker, { uploads = null } = {}) {
       },
       annotations: { ...write, idempotentHint: true },
       run: run((t, a) => t.editor.save(a)),
+    },
+    {
+      name: 'comment_editor_file',
+      title: 'Comment on a Tinta file',
+      description:
+        "Comment on a Tinta note the way a colleague comments in a document: the user sees it in Tinta beside those words, and the text does not change. Pass the file's id and one of: quote + comment, a new comment on the first place where quote is in the text (a few words to a line, copied exactly from read_editor_file); reply_to + comment, your reply in that comment's thread (the comment's id from read_editor_file); resolve, that comment marked resolved (with comment: a last note first, e.g. what you changed). Encrypted and locked files have no comments.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: str('The file: its id from list_editor_files or read_editor_file (or its exact name).'),
+          quote: str('For a new comment: the words it is on, copied exactly from the text (at most 400 characters).'),
+          comment: str('What you say (plain text, at most 4,000 characters). Required with quote and reply_to; optional with resolve.'),
+          reply_to: str('The id of the comment whose thread you answer in.'),
+          resolve: str('The id of the comment to resolve.'),
+        },
+        required: ['id'],
+      },
+      annotations: write,
+      run: run((t, a) => t.editor.comment(a)),
     },
   ];
 }
